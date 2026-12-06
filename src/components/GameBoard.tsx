@@ -90,6 +90,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const [extraTubeUsed, setExtraTubeUsed] = useState(false);
   const [pourAnim, setPourAnim] = useState<PourAnimation | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [showStuckAlert, setShowStuckAlert] = useState(false);
   const [viewport, setViewport] = useState({ w: 1024, h: 768 });
 
   const arenaRef = useRef<HTMLDivElement | null>(null);
@@ -97,6 +98,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const wonRef = useRef(false);
   const pourTimerRef = useRef<number | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  const wasStuckRef = useRef(false);
   const bottlesRef = useRef(bottles);
   bottlesRef.current = bottles;
 
@@ -112,6 +114,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     dragRef.current = null;
     setDragState(null);
     wonRef.current = false;
+    wasStuckRef.current = false;
+    setShowStuckAlert(false);
   }, [level, makeInitialBottles]);
 
   // Track viewport size for responsive bottle dimensions
@@ -146,7 +150,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   const executePour = useCallback(
     (fromId: number, toId: number) => {
-      if (wonRef.current) return false;
+      if (wonRef.current || isDeadEndRef.current) return false;
       const currentBottles = bottlesRef.current;
       const from = currentBottles.find((b) => b.id === fromId);
       const to = currentBottles.find((b) => b.id === toId);
@@ -236,6 +240,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     setHintStatus(null);
     setExtraTubeUsed(false);
     setPourAnim(null);
+    wasStuckRef.current = false;
+    setShowStuckAlert(false);
     soundEngine.playUndo();
   }, [level, makeInitialBottles]);
 
@@ -286,7 +292,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   const handleTapBottle = useCallback(
     (bottleId: number) => {
-      if (wonRef.current) return;
+      if (wonRef.current || isDeadEndRef.current) return;
       const currentBottles = bottlesRef.current;
       const tapped = currentBottles.find((b) => b.id === bottleId);
       if (!tapped) return;
@@ -333,7 +339,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const handleBottlePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, bottleId: number) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
-      if (wonRef.current) return;
+      if (wonRef.current || isDeadEndRef.current) return;
 
       const bottle = bottlesRef.current.find((b) => b.id === bottleId);
       if (!bottle) return;
@@ -483,6 +489,44 @@ export const GameBoard: React.FC<GameBoardProps> = ({
     return !hasAnyValidMoves(bottles);
   }, [bottles]);
 
+  const canUndoAction = history.length > 0 && (isPractice || coins >= undoCost);
+  const canAddTubeAction = !isPractice && !extraTubeUsed && coins >= tubeCost;
+  const isDeadEnd = noMovesLeft;
+  const isDeadEndRef = useRef(isDeadEnd);
+  isDeadEndRef.current = isDeadEnd;
+
+  // One-shot dead-end sound + vibration alert when no valid moves remain
+  useEffect(() => {
+    if (!isDeadEnd) {
+      wasStuckRef.current = false;
+      setShowStuckAlert(false);
+      return;
+    }
+
+    // Prevent further impossible moves by clearing any active selection/drag
+    setSelectedId(null);
+    dragRef.current = null;
+    setDragState(null);
+
+    if (wasStuckRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      if (wasStuckRef.current) return;
+      wasStuckRef.current = true;
+      setShowStuckAlert(true);
+      soundEngine.playStuckAlert();
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate([90, 50, 90]);
+        } catch {
+          // Ignore environments where vibration is unavailable
+        }
+      }
+    }, 260);
+
+    return () => window.clearTimeout(timer);
+  }, [isDeadEnd]);
+
   // Balanced 1-row or 2-row bottle layout + responsive bottle size
   const { rows, bottleW, bottleH } = useMemo(() => {
     const count = bottles.length;
@@ -493,7 +537,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
     const maxCols = Math.max(row1.length, row2.length);
     const availW = Math.min(viewport.w - 32, 960);
-    const availH = viewport.h - 210; // reserve top HUD + bottom actions
+    const availH = viewport.h - (showStuckAlert ? 278 : 210); // reserve top HUD + bottom actions (+ stuck bar)
 
     const gap = viewport.w < 640 ? 12 : 20;
     const wByWidth = Math.floor((availW - gap * (maxCols - 1)) / maxCols);
@@ -509,7 +553,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
       bottleW: finalW,
       bottleH: finalH,
     };
-  }, [bottles, viewport.h, viewport.w]);
+  }, [bottles, showStuckAlert, viewport.h, viewport.w]);
 
   const activeSelectedBottle =
     selectedId !== null ? bottles.find((b) => b.id === selectedId) ?? null : null;
@@ -634,7 +678,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           <p className="text-xs sm:text-sm font-medium text-[#4A4740] text-center truncate">
             {practiceCoach.message}
           </p>
-        ) : noMovesLeft ? (
+        ) : noMovesLeft && !showStuckAlert ? (
           <p className="text-xs sm:text-sm font-medium text-[#B84232] text-center truncate">
             No valid moves left — Undo, Restart, or add + Tube.
           </p>
@@ -743,6 +787,36 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           </svg>
         )}
       </main>
+
+      {/* Dead-End Prominent Restart Callout (only shown when no valid moves remain) */}
+      {showStuckAlert && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="w-full max-w-md mx-auto px-4 pt-1 pb-1 shrink-0"
+        >
+          <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-[#FFFFFF] border border-[#1A1917] shadow-md">
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-semibold text-[#1A1917] truncate">
+                Dead end · No valid moves left
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#5E5A52] truncate">
+                {canUndoAction || canAddTubeAction
+                  ? 'Restart level, or use Undo / + Tube'
+                  : 'Tap RESTART to try this level again'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleRestart}
+              className="h-11 px-5 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1A1917] text-[#F5F4F0] text-xs sm:text-sm font-semibold tracking-wide hover:bg-[#32302C] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1A1917]"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              <span>RESTART</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Minimal Action Bar (>= 44px touch targets with coin costs) */}
       <footer className="w-full max-w-md mx-auto px-4 pb-5 pt-2 shrink-0">
